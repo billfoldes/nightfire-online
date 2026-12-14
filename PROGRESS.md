@@ -3,6 +3,8 @@
 Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Status
+- Online rendering (2026-12-14): Smooth online frames is experimental and off on upgrade. The opt-in path
+  budgets for 60 Hz; check on the original three PCs before considering a default change.
 - Released: v1.0.2 (public, MIT); v1.0.3 withdrawn; v1.1.0 drafted (prebuilt package), to be published by Harry.
 - Milestone: 3 - plays on Windows. Harry (2026-10-28, D3D12, RX 7900 XT): the Paris driving mission to its end and
   back, then 8 minutes of default.xbe's on-foot play with his saves: no traps, 60 frames a second (a slow frame only
@@ -115,6 +117,24 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 - Data: `eurocom/filesys.d00`-`d10` and `eurocom/25_fps` (on foot), `driving/*.viv`, `.mus`, `.spe` (driving)
 
 ## Log
+
+### 2026-12-14 - Online smoothing no longer treats a stall as more time to draw
+- John: turning off smoothing restored normal play. Logs 045/011/032 had the same 104 steps in ten seconds;
+  032 drew 3175 pictures then. The adaptive renderer could mistake a long wait for slow motion, spending the
+  next tick replaying that whole interval. NightFire now opts into a fixed 60 Hz budget (SDK gpu/interp.cpp):
+  reserve 2 ms, subtract drawing and jitter, skip late steps and busy upload buffers, at most eight pictures
+  per tick at 480 Hz. No change to network delay, relay or the session clock.
+- New F1 flag `smooth_online_opt_in` defaults off even if the old build saved `smooth_online=true`.
+  Headless: NF_SMOOTH_ONLINE=1. When vertex capture overflows, present the original frame; selective capture
+  cannot restore the first draw of a buffer it only later discovers was overwritten. This is a precaution;
+  the logs don't identify the exact cause of the visual artifacts.
+- Isolated loopback, three clients at FPS=480, host smoothing, eight 145 ms pauses of one joiner: after the
+  pauses all three reached 59.7-59.9 vblanks/s, host 601 then 595 steps per ten seconds. In a separate run
+  level 07000005 exceeded the 8 MB capture limit (18108 KB), skipped blending and continued at 60 Hz.
+  Windows build, smoke and Paris driving co-op passed with defaults. The mixed-setting net-coop.sh run
+  couldn't compare by display frame (only the host blended). Comparing session tick 1800 separately gave
+  net-diff.py's known drift/audio class (378 bytes, exit 3, not an exact match); neither client logged a
+  game-state mismatch. Retest the original mixed Linux/Windows match for visual issues.
 
 ### 2026-11-27 - The scope's blurred surround lines up with its sharp view: a 2X buffer's texels are its samples
 - **The cause, found** (SDK state.h FrameTexels, d3d_common.cpp, reference_renderer.cpp, d3d8.cpp; John, logs 025 and

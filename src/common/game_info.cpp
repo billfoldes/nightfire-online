@@ -69,7 +69,7 @@ float FovScale() {
 }
 
 uint32_t frame_rate = 0;
-bool smooth_online = true;
+bool smooth_online = false;
 
 namespace {
 constexpr uint32_t kMonitor = 1, kRates[kFrameRates] = {60, 0, 120, 144, 165, 240};
@@ -158,6 +158,9 @@ void Init() {
     if (const char* e = std::getenv("NF_CROSSHAIR_COLOR"); e && *e) nf::crosshair_color = uint32_t(std::atoi(e));
     if (const char* e = std::getenv("NF_CROSSHAIR_SIZE"); e && *e) nf::crosshair_size = uint32_t(std::atoi(e));
     if (const char* e = std::getenv("NF_HIDE_HUD"); e && *e) nf::hide_hud = *e == '1';
+#ifndef _WIN32
+    if (const char* e = std::getenv("NF_SMOOTH_ONLINE"); e && *e) nf::smooth_online = *e == '1';
+#endif
     if (const char* e = std::getenv("NF_UNLOCK_MISSIONS"); e && *e) nf::unlock_missions = *e == '1';
     if (const char* e = std::getenv("NF_UNLOCK_MULTIPLAYER"); e && *e) nf::unlock_multiplayer = *e == '1';
     if (const char* e = std::getenv("NF_UNLOCK_REWARDS"); e && *e) nf::unlock_rewards = *e == '1';
@@ -676,7 +679,7 @@ app::Option FrameRateRow() {
                   "The game itself runs this many frames a second (60 on the Xbox), on foot and driving, at its own speed: "
                   "smoother, and the controls answer sooner. Picking one raises the frame rate cap to it. Never above the "
                   "cap, nor with vsync above the monitor's refresh. A PC that cannot keep it up slows the game down, as a "
-                  "busy Xbox did. Online the game stays at 60 (Smooth online frames below fills the screen's rate). "
+                  "busy Xbox did. Online the game targets 60 steps a second. "
                   "Driving takes it at the next mission.",
                   nf::kFrameRates, nf::FrameRateName};
     o.changed = nf::FrameRateChanged;
@@ -713,8 +716,9 @@ const app::GameInfo app::kGame = {
                 {"fov_percent", nullptr, &nf::fov_percent, "Field of view (%)",
                  "50 to 150; 100 is the game's. On foot, driving and in the engine's cutscenes; the scope zooms in proportion."},
                 FrameRateRow(),
-                {"smooth_online", &nf::smooth_online, nullptr, "Smooth online frames",
-                 "On by default: online play keeps the game at 60 steps a second on every PC (so they stay together), and with the Frame rate cap above 60 (Game frame rate above 60 raises it) the screen still shows up to that many frames a second, the ones between two steps blended from them. The picture is up to a 60th of a second behind the game; the game itself and the other players are not changed. Off: 60 frames a second online. Applies at once."},
+                // New key: older builds saved smooth_online=true even for players who never chose it.
+                {"smooth_online_opt_in", &nf::smooth_online, nullptr, "Smooth online frames (experimental)",
+                 "Off by default. With a frame rate cap above 60, blend extra frames when time allows. This can add a frame of delay. Turn it off if you see visual glitches or anyone in the session experiences slowdown. Applies at once."},
                 {"crosshair_color", nullptr, &nf::crosshair_color, "Crosshair color",
                  "The on-foot crosshair's color, in every mission, co-op and match; applies at once. Online, each player's own.",
                  nf::kCrosshairColors, nf::CrosshairColorName},
@@ -829,7 +833,8 @@ const app::GameInfo app::kGame = {
     .default_keys = Keys,                 // a shooter's keys on foot, a driving layout in Driving.xbe
     .control_action = Action,
     .texture_bound = TextureBound,        // the button pictures as the keys, the fonts with smooth edges
-    .step_interpolation = SmoothOnline,   // smooth_online
+    .step_interpolation = SmoothOnline,
+    .fixed_60hz_interpolation = true,
     .relaunching = net::Close,            // closes the session's UDP socket before the handover to the next exe
     .restarting = net::Restarting,        // F1's Restart online play: leaves the session, the new boot meets again
     .find_games = net::FindGames,         // F1's Server Browser: the games on this LAN and the internet list's
