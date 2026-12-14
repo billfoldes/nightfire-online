@@ -39,6 +39,14 @@ constexpr int kLateWeight = 10, kLateLimit = 60;              // a late step cou
 constexpr double kTooLong = 0.6;                              // of a step, a replay's time
 constexpr float kFar = 0.25f, kLeap = 4.0f;                   // how far a matrix moves in a step and is still the same draw
 constexpr uint32_t kFastest = 480;                            // frames a second for an unlimited cap
+constexpr double kTick = 1.0 / 60;
+// Allow timer jitter, but charge it against the current tick. Never turn a wait for input
+// into another wait of the same length on the game thread.
+constexpr double TickBudget(double step) {
+    return step > kTick + 0.0005 ? 0 : kTick - kMargin - std::max(0.0, step - kTick);
+}
+static_assert(TickBudget(0.016) <= kTick && TickBudget(0.017) < TickBudget(kTick));
+static_assert(TickBudget(0.020) == 0 && TickBudget(0.100) == 0);
 constexpr uint32_t kHeaderBytes = 20;                         // a resource header: common, data, lock, format, size
 constexpr uint32_t kCopyBytes = 64u << 10;                    // a draw's vertices kept when no more than this
 constexpr uint32_t kSampleBytes = 256;                        // of a buffer's start, to tell it was rewritten
@@ -271,6 +279,7 @@ void Interpolating::KeepVertices(Rec& r, const State& s, uint32_t start, uint32_
 
 // into memory the renderers can read, with a vertex buffer header for each; the region the step before used may still be being read
 bool Interpolating::UploadKept() {
+    if (app::kGame.fixed_60hz_interpolation && !Test() && inner_->FencePending(region_fence_[region_ ^ 1])) return false;
     region_ ^= 1;
     if (!region_data_[region_]) {
         region_data_[region_] = mem::AllocHostContiguous(kRegionBytes, 0x1000);
@@ -623,13 +632,22 @@ void Interpolating::Present(const Surface& front) {
     const auto t = Clock::now();
     const double step = std::chrono::duration<double>(t - presented_).count();
     presented_ = t;
+    const bool fixed = app::kGame.fixed_60hz_interpolation;
+    const double budget = fixed ? TickBudget(step) : 0;
     if (kept_full_) {
         LOG_FIRST(4, "gpu: in-between frames: a step of %zu draws has more vertices than are kept (%llu KB of %u KB, %u buffers), drawn as it is%s",
                   count_, (unsigned long long)(wanted_bytes_ >> 10), kRegionBytes >> 10, kept_count_,
-                  selective_ ? "" : "; from now on only those rewritten within a step are kept");
-        selective_ = true;
+                  fixed || selective_ ? "" : "; from now on only those rewritten within a step are kept");
+        // Selective capture cannot recover a buffer's first contents after discovering a rewrite.
+        // In lockstep prefer the original picture to replaying an incomplete vertex snapshot.
+        selective_ = !fixed;
     }
-    const bool blend = On() && count_ && !kept_full_ && Match() && UploadKept();
+    const auto timeLeft = [&] {
+        return budget - std::chrono::duration<double>(Clock::now() - first_).count();
+    };
+    const bool blend = On() && count_ && !kept_full_ &&
+                       (!fixed || Test() || (step >= kShortestStep && timeLeft() > 0 && t >= rest_until_)) &&
+                       Match() && UploadKept();
     if (Test() && blend) {
         blended_steps_++;
         for (int i = 1; i < Test(); i++) {
@@ -638,20 +656,19 @@ void Interpolating::Present(const Surface& front) {
         }
         Replay(1);
         inner_->Present(front);
-    } else if (!blend || step > kLongestStep || step < kShortestStep) {
+    } else if (!blend || step > kLongestStep || step < kShortestStep || (fixed && timeLeft() <= 0)) {
         inner_->Present(front);
     } else {
         if (!logged_) LOGR("gpu: in-between frames, a step of %.1f ms at up to %u a second", step * 1000, Rate());
         logged_ = true;
-        blended_steps_++;
         // frames for this step, evenly, and all over when the title's timer starts its next: this step's own drawing is taken off,
         // and the replay that ends this. Out of time, the step just drawn is shown as it is
         // a step these frames made late is not the title slowing down (slow motion is): the usual step, unless far past it
         typical_ = typical_ > 0 ? std::min(step, typical_ * 1.02) : step;
-        const double usual = step < typical_ * 1.5 ? typical_ : step;
-        const double slot = 1.0 / Rate();
+        const double usual = fixed ? kTick : (step < typical_ * 1.5 ? typical_ : step);
+        const double slot = 1.0 / (fixed ? std::min(Rate(), kFastest) : Rate());
         const double drawing = std::chrono::duration<double>(t - first_).count();
-        const double span = usual - drawing - kMargin - replay_seconds_;
+        const double span = (fixed ? budget : usual - kMargin) - drawing - replay_seconds_;
         // as many as fit, and always one: the picture runs a step behind the title while blending, and the step just drawn shown now
         // and then would jump ahead and back, the whole picture flickering. On a machine that cannot keep that up, none for a while
         const int fit = replay_seconds_ > 0 ? int(std::max(span, 0.0) / replay_seconds_) + 1 : 2;
@@ -675,12 +692,16 @@ void Interpolating::Present(const Surface& front) {
         const double spacing = std::min(slot, usual / frames);
         if (t < rest_until_) {
             inner_->Present(front);
-        } else if (replay_seconds_ > usual * kTooLong) {
+        } else if (replay_seconds_ > usual * kTooLong || (fixed && frame_seconds_ > usual * kTooLong)) {
             rest_until_ = t + std::chrono::seconds(2);
             replay_seconds_ = 0;
+            frame_seconds_ = 0;
             LOGR("gpu: in-between frames: a replay takes too long, none for 2 s");
             inner_->Present(front);
+        } else if (fixed && (frames < 2 || timeLeft() <= std::max(frame_seconds_, replay_seconds_))) {
+            inner_->Present(front);
         } else {
+            blended_steps_++;
             // the title's choice for what the player aims: the step shown at once and carried on from there, up to a step too far when
             // the aim stops, with none of the delay
             const bool ahead = app::kGame.step_ahead && app::kGame.step_ahead();
@@ -694,14 +715,16 @@ void Interpolating::Present(const Surface& front) {
             for (int i = ahead ? 1 : 0; i < frames; i++) {
                 const auto now = Clock::now();
                 const double at = std::chrono::duration<double>(now - t).count();
+                if (fixed && i && timeLeft() <= std::max(frame_seconds_, replay_seconds_)) break;
                 if ((i || ahead) && at + frame_seconds_ >= span + replay_seconds_) break;
                 const double along = std::min(at / usual, 1.0);
                 Replay(float(ahead ? 1.0 + along : along));
                 inner_->Present(front);
                 frame_seconds_ += (std::chrono::duration<double>(Clock::now() - now).count() - frame_seconds_) * 0.1;
                 if (i) shown_++;
+                if (fixed && i + 1 == frames) break;
                 // not past the time the title needs for its next step
-                const double until = std::min(at + spacing, std::max(span, at));
+                const double until = fixed ? std::min((i + 1) * spacing, span) : std::min(at + spacing, std::max(span, at));
                 std::this_thread::sleep_until(t + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(until)));
             }
         }

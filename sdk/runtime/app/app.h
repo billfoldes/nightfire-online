@@ -286,6 +286,8 @@ struct GameInfo {
     bool (*texture_bound)(uint32_t header, uint32_t palette) = nullptr;
     // the title draws one frame a step of its game, and the frame cap asks for more: frames in between (gpu/interp.cpp), while true
     bool (*step_interpolation)() = nullptr;
+    // Lockstep at 60 Hz: a long step is a stall, never extra time to render.
+    bool fixed_60hz_interpolation = false;
     // while true, those frames carry on past the step instead of leading up to it: no delay, for what the player aims
     bool (*step_ahead)() = nullptr;
     // the title draws its world a few vertices at a time with nothing changed between (Agent Under Fire: thousands of draws a
