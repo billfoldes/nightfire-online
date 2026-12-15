@@ -70,8 +70,8 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
   (Enemies Vanquished) the other players fire the car's guns with A, no reticle there (a mounted gun's alone); the
   others' turret shots at player 1's own rate. A session's player plays on any of their machine's controllers (a pad
   SDL lists twice locked player 1 out on foot); a trigger or stick that rests part way reads from its rest
-  (2026-11-14). The host alone skips cutscenes; the title menu's Up moves one row; the driving missions' ammo is
-  one pool, what the game gives times the players (2026-11-14). A rejoin no longer crashes the rejoining machine
+  (2026-11-14). The host alone skips cutscenes; the title menu's Up moves one row; vehicle ammunition is separate
+  per player by default, with the original Shared option for hosts (2026-12-14). A rejoin no longer crashes the rejoining machine
   (the snapshot's load waits for the title's threads to be in the kernel and holds them there, 2026-11-14). A
   driving mission's opening movie skips on the driver's A, B or START (Enter, the left button) on every machine
   (2026-11-14). The machines no longer drift apart in a driving mission (the sound library's frees, by the frames
@@ -117,6 +117,19 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 - Data: `eurocom/filesys.d00`-`d10` and `eurocom/25_fps` (on foot), `driving/*.viv`, `.mus`, `.spe` (driving)
 
 ## Log
+
+### 2026-12-14 - Vehicle co-op ammunition belongs to each seat
+- F1 Vehicle co-op ammunition (`net_vehicle_ammo`, host's, next mission/restart): Separate by default;
+  Shared retains the previous scaling and turret exception. Online versions 45/46: another host choice in
+  the start packet and rotation, and the mode, personal counts and opening trigger in the driving snapshot.
+- Driving.xbe's request checks +0x18 at BB360 and deducts the actual cost at BB8F5. Give it the firing seat's
+  count for the call, the local seat's for DC990's HUD, and leave the largest count for weapon selection.
+  BAA64 adds grants; each seat receives the increase. A passenger's first mounted shot uses the driver's
+  input to seed the copied shots, but is charged to that passenger. The session check includes all counts.
+- Three isolated clients: Deep Descent 30 each, one held trigger to zero, the other two kept 30. Shared: 90
+  even with clients configured Separate (`scripts/net-vehicle-ammo.py`). Alpine Escape 2994/2644/3000 after
+  different trigger times. Car: simulated +5 grant took 19/18/20 to 24/23/25. A fresh client rejoining a
+  passenger's seat showed the same 16 of 20 left. Next: John to check the HUD in the mixed-platform session.
 
 ### 2026-12-14 - Online smoothing no longer treats a stall as more time to draw
 - John: turning off smoothing restored normal play. Logs 045/011/032 had the same 104 steps in ten seconds;

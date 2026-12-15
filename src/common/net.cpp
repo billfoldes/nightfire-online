@@ -87,7 +87,7 @@ int64_t NowMs() {
 }
 
 constexpr uint32_t kMagic = 0x4E464E31;  // "NFN1"
-constexpr uint16_t kVersion = 43;  // 1 (and 2, its Driving.xbe) sent one tick a bundle; 3 (4) no name or handicap;
+constexpr uint16_t kVersion = 45;  // 1 (and 2, its Driving.xbe) sent one tick a bundle; 3 (4) no name or handicap;
                                    // 5 (6) no co-op friendly fire; 7 (8) no rejoining; 9 (10) no host's saves;
                                    // 11 (12) the on-foot sound by the mixer; 13 (14) a driving load's clock counted,
                                    // the car's copied shots paid from player 1's weapon; 15 (16) a seat no one took
@@ -101,7 +101,8 @@ constexpr uint16_t kVersion = 43;  // 1 (and 2, its Driving.xbe) sent one tick a
                                    // the relay, no UPnP; 37 (38) the extra enemies beside their originals
                                    // whatever is there, no host co-op settings (kHostSettings); 39 (40) Bots 7
                                    // and 8's fields alone, no bot teams, a 5-bit host_bot_at; 41 (42) extra
-                                   // enemies in The Exchange's party, the gun's other aims turned with it
+                                   // enemies in The Exchange's party, the gun's other aims turned with it;
+                                   // 43 (44) no vehicle ammo choice or per-player driving snapshot
 constexpr uint8_t kHello = 1,   // a joiner asking to play, before boot
     kWelcome = 2,               // the host's answer: the controller it is given, the input delay
     kStart = 3,                 // the host: boot, with the session's player count in the sequence
@@ -192,7 +193,17 @@ constexpr size_t kStartHost = kStartBots + kHostSettings;  // then the host's co
 // a host's bundle carries one of its bot settings, then its co-op settings, a tick each in turn (host_bot_at)
 constexpr int kRotation = kBotSettings + kHostSettings;
 static_assert(kRotation <= 128, "host_bot_at has 7 bits (the zoom's byte has its top two)");
-uint32_t HostChoices(int setting) { return setting == kHostCoopFail ? kCoopFailChoices : kCoopPickupsChoices; }
+struct HostChoice {
+    const char* key;
+    uint32_t count;
+    const char* (*name)(uint32_t);
+};
+constexpr HostChoice kHostChoice[kHostSettings] = {
+    {"net_coop_fail", kCoopFailChoices, CoopFailChoiceName},
+    {"net_coop_pickups", kCoopPickupsChoices, CoopPickupsChoiceName},
+    {"net_vehicle_ammo", kAmmoChoices, VehicleAmmoChoiceName},
+};
+uint32_t HostChoices(int setting) { return kHostChoice[setting].count; }
 constexpr size_t kHelloHandicap = kHeader + kNameLen + 1;
 constexpr size_t kHelloSize = kHelloHandicap + 4;  // then the id of the host's saves this machine has whole, 0 none
 // then the password the joiner was given for the host's game: printable ASCII, zero padded. A host whose net_who is
@@ -2872,6 +2883,8 @@ void Init(void* hwnd) {
         host_setting[kHostCoopFail] = std::min<uint32_t>(uint32_t(std::atoi(e)), kCoopFailChoices - 1);
     if (const char* e = std::getenv("NF_NET_COOP_PICKUPS"); e && *e)
         host_setting[kHostCoopPickups] = std::min<uint32_t>(uint32_t(std::atoi(e)), kCoopPickupsChoices - 1);
+    if (const char* e = std::getenv("NF_NET_VEHICLE_AMMO"); e && *e)
+        host_setting[kHostVehicleAmmo] = std::min<uint32_t>(uint32_t(std::atoi(e)), kAmmoChoices - 1);
     if (const char* e = std::getenv("NF_NET_QUIT_TOGETHER"); e && *e) quit_together = *e == '1';
     if (const char* e = std::getenv("NF_NET_HANDICAP"); e && *e)  // net_handicap: 0 the join screen's, 1..8
         my_handicap = std::min<uint32_t>(uint32_t(std::max(0, std::atoi(e))), kHandicapChoices - 1);
@@ -3446,9 +3459,9 @@ void Pad(int port, input::Pad& p) {
                     }
                     if (int at = it->second.host_bot_at - kBotSettings;
                         pl == 0 && at >= 0 && at < kHostSettings && g.host_setting[at] != it->second.host_bot) {
-                        LOGR("net: tick %u: the host's %s is %s", want, at == kHostCoopFail ? "net_coop_fail" : "net_coop_pickups",
-                             at == kHostCoopFail ? CoopFailChoiceName(it->second.host_bot) : CoopPickupsChoiceName(it->second.host_bot));
                         g.host_setting[at] = uint8_t(std::min(it->second.host_bot + 0u, HostChoices(at) - 1));
+                        LOGR("net: tick %u: the host's %s is %s", want, kHostChoice[at].key,
+                             kHostChoice[at].name(g.host_setting[at]));
                     }
                     s.next = want + 1;
                     if (want >= kKeep) s.known.erase(s.known.begin(), s.known.lower_bound(want - kKeep));
@@ -3895,6 +3908,11 @@ const char* CoopFailChoiceName(uint32_t choice) {
 const char* CoopPickupsChoiceName(uint32_t choice) {
     static const char* const kNames[kCoopPickupsChoices] = {"Shared", "Separate"};
     return choice < kCoopPickupsChoices ? kNames[choice] : "";
+}
+
+const char* VehicleAmmoChoiceName(uint32_t choice) {
+    static const char* const kNames[kAmmoChoices] = {"Separate", "Shared"};
+    return choice < kAmmoChoices ? kNames[choice] : "";
 }
 
 uint32_t BotSeed() {

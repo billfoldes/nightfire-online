@@ -62,13 +62,15 @@ extern bool coop_tougher_enemies;              // net_coop_tougher_enemies: enem
 bool CoopMoreEnemies();                       // the host's as of the tick the game has now, as CoopFriendlyFire
 bool CoopTougherEnemies();
 // the host's co-op choices after the bot settings in its bundles' rotation (kStart carries them too), every
-// machine's at the same tick: kHostCoopFail (net_coop_fail), kHostCoopPickups (net_coop_pickups)
-constexpr int kHostCoopFail = 0, kHostCoopPickups = 1, kHostSettings = 2;
+// machine's at the same tick. Driving latches the vehicle ammo choice at mission start.
+constexpr int kHostCoopFail = 0, kHostCoopPickups = 1, kHostVehicleAmmo = 2, kHostSettings = 3;
 constexpr uint32_t kCoopFailLast = 0, kCoopFailPlayer1 = 1, kCoopFailAnyone = 2, kCoopFailChoices = 3;
 constexpr uint32_t kCoopPickupsShared = 0, kCoopPickupsSeparate = 1, kCoopPickupsChoices = 2;
+constexpr uint32_t kAmmoSeparate = 0, kAmmoShared = 1, kAmmoChoices = 2;
 extern uint32_t host_setting[kHostSettings];  // this PC's (a host's are the session's)
 const char* CoopFailChoiceName(uint32_t choice);
 const char* CoopPickupsChoiceName(uint32_t choice);
+const char* VehicleAmmoChoiceName(uint32_t choice);
 uint32_t HostSetting(int setting);  // the session's as of the tick the game has now; this PC's with no session
 extern bool quit_together;                     // net_quit_together: the host's QUIT takes everyone to the menus
 bool QuitTogether();                          // the host's as of the tick the game has now, as CoopFriendlyFire

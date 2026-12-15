@@ -239,16 +239,21 @@ bool Steer(int player, Aim& a) {
 // shot tasks made a hit and a sound, a tracer at first, no rounds drawn). Player 1's trigger held (the manager's +0x24,
 // +0x25) fires it already
 constexpr uint32_t kFireRequest = 0xBB2B0, kWeaponUsed = 0xB72F0, kMachineGunFlag = 0x16, kNoName = 0x189FB1;
-void FireCar(X86Context& ctx) {
+// Only set during a synchronous passenger request. The driver uses the game's normal call sites.
+int g_requester = -1;
+int g_first_passenger = -1;
+void FireCar(X86Context& ctx, int player, bool driverEmpty) {
     uint32_t mgr = kernel::R32(kWeapons);
-    if (!mgr || kernel::G<uint8_t>(mgr + 0x24) || kernel::G<uint8_t>(mgr + 0x25)) return;
+    if (!mgr || (!driverEmpty && (kernel::G<uint8_t>(mgr + 0x24) || kernel::G<uint8_t>(mgr + 0x25)))) return;
     uint32_t weapon = kernel::R32(mgr + 4), ecx = ctx.ecx;
     if (weapon == 0) {
         ctx.ecx = kernel::R32(0x239220);
         kernel::CallGuest(ctx, kWeaponUsed, {kMachineGunFlag, kNoName});
     }
     ctx.ecx = mgr;
+    g_requester = player;
     kernel::CallGuest(ctx, kFireRequest, {weapon});
+    g_requester = -1;
     ctx.ecx = ecx;
 }
 
@@ -334,7 +339,7 @@ void HoldGunTrigger(bool others) {
     }
 }
 
-// A session's ammo is one pool (2026-11-14, John): each weapon's rounds, the weapon table's +0x18 (the game fires while
+// Shared mode: each weapon's rounds, the weapon table's +0x18 (the game fires while
 // +0x18 - +0x1C is above 0, 0xBBDC0; Deep Descent's torpedoes entry 21, 30; Enemies Vanquished's missiles entry 2, 30;
 // Alpine Escape's turret entry 24, about 3000). What the game gives (the mission's start, a pickup) comes once more
 // for each other player, a count of 1000 or more (a turret's) as it is; the others' copied shots take player 1's
@@ -344,22 +349,57 @@ constexpr uint32_t kSlotSize = 0x54, kRounds = 0x18;
 constexpr int32_t kPlenty = 1000;
 int32_t g_rounds[kWeaponSlots];  // each weapon's rounds as last seen, after the others' share
 uint32_t g_rounds_time = 0;
+uint32_t g_ammo_table = 0;
+bool g_separate = false;
+int32_t g_personal[kWeaponSlots][kMaxExtra] = {};
 
 uint32_t RoundsAt(int w) {
+    if (w < 0 || w >= kWeaponSlots) return 0;
     uint32_t mgr = kernel::R32(kWeapons), table = mgr ? kernel::R32(mgr + 0x10) : 0;
-    if (w < 0 || w >= kWeaponSlots || !table || !mem::IsCommitted(table + uint32_t(w) * kSlotSize + kRounds)) return 0;
+    if (!table || !mem::IsCommitted(table + uint32_t(w) * kSlotSize + kRounds)) return 0;
     return table + uint32_t(w) * kSlotSize + kRounds;
 }
 
-void ShareRounds(int players) {
+int CurrentWeapon() {
+    uint32_t mgr = kernel::R32(kWeapons);
+    return mgr ? int(kernel::R32(mgr + 4)) : -1;
+}
+
+// Keep the slot selectable while any seat has ammunition. Only the firing request and
+// the HUD need a particular seat's count. Neither a local view nor a rejoin owns the ledger.
+void PublishRounds(int w, int players) {
+    int32_t* pool = g_personal[w];
+    g_rounds[w] = *std::max_element(pool, pool + players);
+    kernel::G<int32_t>(RoundsAt(w)) = g_rounds[w];
+}
+
+void UpdateRounds(int players, bool before) {
     uint32_t now = kernel::R32(kTime);
-    if (now < g_rounds_time) std::fill(std::begin(g_rounds), std::end(g_rounds), 0);  // the mission again: given anew
+    uint32_t table = RoundsAt(0);
+    if (!table || !RoundsAt(kWeaponSlots - 1)) return;
+    if (now < g_rounds_time || table != g_ammo_table) {
+        g_ammo_table = table;
+        std::fill(std::begin(g_rounds), std::end(g_rounds), 0);
+        std::memset(g_personal, 0, sizeof g_personal);
+        g_separate = net::HostSetting(net::kHostVehicleAmmo) == net::kAmmoSeparate;
+        LOGR("driving co-op: %s vehicle ammunition for %d players", g_separate ? "separate" : "shared", players);
+    }
     g_rounds_time = now;
-    if (!RoundsAt(kWeaponSlots - 1)) return;
+    if (before && !g_separate) return;  // preserve Shared's original post-update scaling
     static int said = 0;
     for (int w = 0; w < kWeaponSlots; w++) {
         int32_t& r = kernel::G<int32_t>(RoundsAt(w));
-        if (players > 1 && r > g_rounds[w] && r < kPlenty) {
+        if (g_separate && r != g_rounds[w]) {
+            // BA9F0 adds the pickup at BAA64. Our own spends already updated g_rounds,
+            // so a positive change here is a grant; a script can also clear a slot.
+            int32_t grant = std::max(r, 0) - std::max(g_rounds[w], 0);
+            for (int p = 0; p < players; p++) {
+                int32_t& count = g_personal[w][p];
+                count = grant > 0 ? count + grant : std::min(count, std::max(r, 0));
+            }
+            if (grant > 0 && said++ < 16)
+                LOGR("driving co-op: weapon %d given %d rounds per player", w, grant);
+        } else if (!g_separate && players > 1 && r > g_rounds[w] && r < kPlenty) {
             int32_t more = (r - std::max(g_rounds[w], 0)) * (players - 1);
             if (said < 16) {
                 said++;
@@ -373,13 +413,15 @@ void ShareRounds(int players) {
 }
 
 // a round of the weapon (w: player 1's current one) for another player's shot: false when it has none
-bool TakeRound(int weapon = -1) {
-    uint32_t mgr = kernel::R32(kWeapons), at = mgr ? RoundsAt(weapon >= 0 ? weapon : int(kernel::R32(mgr + 4))) : 0;
+bool TakeRound(int player, int players) {
+    int weapon = CurrentWeapon();
+    uint32_t at = RoundsAt(weapon);
     if (!at) return true;
-    int32_t& r = kernel::G<int32_t>(at);
+    int32_t& r = g_separate ? g_personal[weapon][player] : kernel::G<int32_t>(at);
     if (r <= 0) return false;
     r--;
-    g_rounds[(at - kernel::R32(mgr + 0x10) - kRounds) / kSlotSize] = r;
+    if (g_separate) PublishRounds(weapon, players);
+    else g_rounds[weapon] = r;
     return true;
 }
 
@@ -391,12 +433,12 @@ void SayCar(int p, bool fire) {
     if (said >= 40) return;
     uint32_t mgr = kernel::R32(kWeapons);
     int w = mgr ? int(kernel::R32(mgr + 4)) : -1;
-    int32_t rounds = RoundsAt(w) ? kernel::G<int32_t>(RoundsAt(w)) : -1;
+    int32_t rounds = !RoundsAt(w) ? -1 : g_separate ? g_personal[w][net::Driver()] : kernel::G<int32_t>(RoundsAt(w));
     if (w != last_weapon) {
         last_weapon = w, said++;
         LOGR("driving co-op: player 1's car weapon %d (%d rounds) at session tick %u", w, rounds, net::Tick());
     }
-    bool empty = fire && rounds == 0;
+    bool empty = fire && (g_separate && RoundsAt(w) ? g_personal[w][p] : rounds) == 0;
     if (empty == last_empty[p]) return;
     last_empty[p] = empty;
     if (empty) {
@@ -409,7 +451,7 @@ void SayCar(int p, bool fire) {
 void ExtraPlayers(X86Context& ctx, uint8_t* base) {
     int players = g_test ? 2 : (net::Active() ? std::min(net::Players(), kMaxExtra) : 1);
     uint32_t now = kernel::R32(kTime);
-    if (net::Active()) ShareRounds(players);
+    if (net::Active()) UpdateRounds(players, false);
     // a mission started again, or the gun gone: the copied shot's objects may be too (a cutscene's camera between
     // two of its shots keeps them: the shot copied before one served after it)
     if (g_have_task && (now < g_task_time || !GunKept())) g_have_task = false, g_barrels = 0;
@@ -431,9 +473,12 @@ void ExtraPlayers(X86Context& ctx, uint8_t* base) {
         if (p == driver) continue;
         Aim& a = g_aim[p];
         bool fire = Steer(p, a);
+        int w = CurrentWeapon();
+        bool personal = g_separate && RoundsAt(w);
+        bool empty = personal && g_personal[w][p] <= 0;
         if (car) {
             SayCar(p, fire);
-            if (!fire) continue;
+            if (!fire || empty) continue;
             others_fire = true;
             g_fired_by |= 1u << p;
             static bool said_car = false;
@@ -441,11 +486,11 @@ void ExtraPlayers(X86Context& ctx, uint8_t* base) {
                 said_car = true;
                 LOGR("driving co-op: player %d fires the car's guns at session tick %u", p + 1, net::Tick());
             }
-            FireCar(ctx);
+            FireCar(ctx, p, personal && g_personal[w][driver] <= 0);
             continue;
         }
-        if (!fire || !g_have_task) continue;
-        uint32_t mgr = kernel::R32(kWeapons), at = mgr ? RoundsAt(int(kernel::R32(mgr + 4))) : 0;
+        if (!fire || empty || !g_have_task) continue;
+        uint32_t at = RoundsAt(w);
         if (!at || kernel::G<int32_t>(at) > 0) gun_fire = true;
         if (now < a.next) continue;
         if (!said) {
@@ -454,7 +499,7 @@ void ExtraPlayers(X86Context& ctx, uint8_t* base) {
                  p + 1, GunGap(), Interval(), net::Tick());
         }
         a.next = now + GunGap();
-        if (TakeRound()) Shoot(ctx, base, a.x, a.y);
+        if (TakeRound(p, players)) Shoot(ctx, base, a.x, a.y);
     }
     if (car || g_car_held) HoldCarTrigger(car && others_fire);
     HoldGunTrigger(!car && gun_fire);
@@ -530,6 +575,7 @@ void ViewAngles(float tan_x, float tan_y) {
 void SaveCoopState(snapshot::Writer& w) {
     w.Pod(g_aim), w.Pod(g_task), w.Pod(g_barrel), w.Pod(g_barrels), w.Pod(g_turn), w.Pod(g_have_task);
     w.Pod(g_task_time), w.Pod(g_task_gun_class), w.Pod(g_task_gap), w.Pod(g_rounds), w.Pod(g_rounds_time);
+    w.Pod(g_ammo_table), w.Pod(g_separate), w.Pod(g_personal), w.Pod(g_first_passenger);
     w.Pod(g_car_held), w.Pod(g_fired_by), w.Pod(g_gun_held);
     int guided = g_guided_by;
     w.Pod(guided);
@@ -537,6 +583,7 @@ void SaveCoopState(snapshot::Writer& w) {
 void LoadCoopState(snapshot::Reader& r) {
     r.Pod(g_aim), r.Pod(g_task), r.Pod(g_barrel), r.Pod(g_barrels), r.Pod(g_turn), r.Pod(g_have_task);
     r.Pod(g_task_time), r.Pod(g_task_gun_class), r.Pod(g_task_gap), r.Pod(g_rounds), r.Pod(g_rounds_time);
+    r.Pod(g_ammo_table), r.Pod(g_separate), r.Pod(g_personal), r.Pod(g_first_passenger);
     r.Pod(g_car_held), r.Pod(g_fired_by), r.Pod(g_gun_held);
     int guided = 0;
     r.Pod(guided);
@@ -549,7 +596,20 @@ int GuidedBy() {
     return game && kernel::R32(game + kPaused) ? g_guided_by.load() : 0;
 }
 
-bool GunWaitsForShot() { return net::Active() && OnGun() && !g_have_task; }
+// Until there's a task to copy a passenger may start the real gun through the
+// driver's input. Remember whose trigger it was for the native ammo deduction.
+void FirstShot(input::Pad& p) {
+    g_first_passenger = -1;
+    if (!net::Active() || !OnGun() || g_have_task) return;
+    int driver = net::Driver();
+    bool driverHeld = p.analog[7] > 64;
+    for (int player = 1; player < net::Players(); ++player) {
+        input::Pad o;
+        if (player == driver || !net::PadFor(player, o) || !o.connected || net::PlayerLeft(player)) continue;
+        if (!driverHeld && o.analog[7] > p.analog[7]) g_first_passenger = player;
+        p.analog[7] = std::max(p.analog[7], o.analog[7]);
+    }
+}
 }  // namespace nf
 
 // the players holding a trigger this tick, for the log ("1 2")
@@ -673,6 +733,54 @@ static void DumpAtTick() {
     LOGR("driving co-op: memory at tick %u to %s", net::Tick(), name.c_str());
 }
 
+// BB360 checks the count and BB8F5 commits the actual cost (sometimes two,
+// sometimes nothing). The projectile appearing on the next tick isn't another spend.
+X86_EXTERN_FUNC(__imp__sub_000BB2B0);
+X86_FUNC(sub_000BB2B0) {
+    int w = int(kernel::R32(ctx.esp + 4));
+    uint32_t at = g_separate && net::Active() && ctx.ecx == kernel::R32(kWeapons) ? RoundsAt(w) : 0;
+    if (!at || g_ammo_table != RoundsAt(0)) {
+        __imp__sub_000BB2B0(ctx, base);
+        return;
+    }
+    int player = g_requester >= 0 ? g_requester : net::Driver();
+    bool first = g_requester < 0 && g_first_passenger > 0 && g_first_passenger < net::Players() && OnGun();
+    if (first) player = g_first_passenger;
+    int32_t& rounds = g_personal[w][player];
+    kernel::G<int32_t>(at) = rounds;
+    __imp__sub_000BB2B0(ctx, base);
+    if (first && kernel::G<int32_t>(at) < rounds)
+        g_aim[player].next = kernel::R32(kTime) + GunGap();
+    rounds = std::max(0, kernel::G<int32_t>(at));
+    PublishRounds(w, net::Players());
+}
+
+// DC9E5/DC9EC read the selected counter only to format the HUD. Restore the
+// common count before returning, even when the game hides the number.
+X86_EXTERN_FUNC(__imp__sub_000DC990);
+X86_FUNC(sub_000DC990) {
+    int w = g_separate && net::Active() ? CurrentWeapon() : -1;
+    uint32_t at = RoundsAt(w);
+    if (!at || g_ammo_table != RoundsAt(0)) {
+        __imp__sub_000DC990(ctx, base);
+        return;
+    }
+    uint32_t saved = kernel::R32(at);
+    int me = net::LocalPlayer();
+    kernel::G<int32_t>(at) = g_personal[w][me];
+#ifndef _WIN32
+    static const bool trace = std::getenv("NF_AMMO_TRACE") != nullptr;
+    static int last = -1, last_w = -1;
+    if (trace && (w != last_w || last != g_personal[w][me])) {
+        last_w = w;
+        last = g_personal[w][me];
+        LOGR("vehicle HUD: tick %u player %d weapon %d rounds %d (team max %u)", net::Tick(), me + 1, w, last, saved);
+    }
+#endif
+    __imp__sub_000DC990(ctx, base);
+    kernel::W32(at, saved);
+}
+
 X86_EXTERN_FUNC(__imp__sub_000BBDC0);
 X86_FUNC(sub_000BBDC0) {  // the weapons' update, each frame of play
     static const bool test = [] {
@@ -684,15 +792,23 @@ X86_FUNC(sub_000BBDC0) {  // the weapons' update, each frame of play
         return true;
     }();
     g_test = test;
+    // Account for pickups before a driver can spend them in the same tick.
+    if (net::Active()) UpdateRounds(net::Players(), true);
     __imp__sub_000BBDC0(ctx, base);
     ExtraPlayers(ctx, base);
     DumpAtTick();
     // the game's time, the gun's camera (its place and aim) and the one drawn (its place): machines apart show here
     if (net::Active()) {
-        uint32_t cam = Camera(), shown = ViewCam(), view[10] = {kernel::R32(kTime)};
+        uint32_t cam = Camera(), shown = ViewCam(), view[11] = {kernel::R32(kTime)};
         for (int i = 0; cam && i < 3; i++)
             view[1 + i] = kernel::R32(cam + kCamPlace + 4 * i), view[4 + i] = kernel::R32(cam + kCamAim + 4 * i);
         for (int i = 0; shown && i < 3; i++) view[7 + i] = kernel::R32(shown + kCamPlace + 4 * i);
-        net::CheckState(view, 10);
+        // A diverging passenger count can be invisible in the common weapon table.
+        if (g_separate) {
+            view[10] = 2166136261u;
+            for (const auto& slot : g_personal)
+                for (int32_t rounds : slot) view[10] = (view[10] ^ uint32_t(rounds)) * 16777619u;
+        }
+        net::CheckState(view, 11);
     }
 }

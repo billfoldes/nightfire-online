@@ -85,7 +85,7 @@ bool TurnOwnView(uint32_t cam, uint32_t saved[12]);
 void RestoreView(uint32_t cam, const uint32_t saved[12]);
 void ViewAngles(float tan_x, float tan_y);  // Driving.xbe: the view just built, its half angles' tangents
 int GuidedBy();  // Driving.xbe in a session: the player steering the guided torpedo in flight (0: player 1, or none)
-bool GunWaitsForShot();  // Driving.xbe: player 1 on a mounted gun, no shot of theirs yet for the others to copy
+void FirstShot(input::Pad& p);  // Driving.xbe: let a passenger initiate the mounted gun's first shot
 bool ButtonPictures(uint32_t header, uint32_t palette);  // GameInfo::texture_bound (src/common/buttons.cpp)
 void RefreshButtons();  // each poll
 void FontPicture(uint32_t header);  // GameInfo::texture_bound (src/common/fonts.cpp)

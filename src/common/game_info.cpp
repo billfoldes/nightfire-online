@@ -393,17 +393,6 @@ static void SharedMenus(input::Pad& p) {
     }
 }
 
-// the other players' shots on a mounted gun copy player 1's last one (src/driving/coop.cpp): till player 1 has fired
-// one, another player's trigger is player 1's too, so the first shot comes from either
-static void FirstShot(input::Pad& p) {
-    if (!nf::GunWaitsForShot()) return;
-    for (int player = 1; player < net::Players(); ++player) {
-        input::Pad o;
-        if (!net::PadFor(player, o) || !o.connected) continue;
-        p.analog[7] = std::max(p.analog[7], o.analog[7]);
-    }
-}
-
 static void DrivingSeat(int port, input::Pad& p);
 
 static std::atomic<bool> g_skip_held{false};
@@ -512,7 +501,7 @@ static void DrivingSeat(int port, input::Pad& p) {
                 p = g;
             }
         }
-        SharedMenus(p), FirstShot(p);
+        SharedMenus(p), nf::FirstShot(p);
         // each START the game is given, whose it was (a player whose pause does not open shows)
         static bool was = false;
         static int said = 0;
@@ -777,6 +766,9 @@ const app::GameInfo app::kGame = {
                 {"net_coop_pickups", nullptr, &net::host_setting[net::kHostCoopPickups], "Pickups",
                  "In campaign co-op. Shared (the default): a pickup one player takes (ammunition, armor, a weapon) is gone for the others, as the game has it. Separate: each player can take every pickup once for themselves, so nobody has to leave them to a teammate. Applies at once.",
                  net::kCoopPickupsChoices, net::CoopPickupsChoiceName},
+                {"net_vehicle_ammo", nullptr, &net::host_setting[net::kHostVehicleAmmo], "Vehicle co-op ammunition",
+                 "Separate (default): everyone gets their own starting ammunition and a full share of each ammo pickup. Shared: everyone spends from one supply, scaled as before. The host chooses for everyone. Applies on the next vehicle mission or restart.",
+                 net::kAmmoChoices, net::VehicleAmmoChoiceName},
                 {"net_name", nullptr, nullptr, "My name",
                  "Your name to the other players online, in co-op and matches (15 letters at most); empty shows Player 1, Player 2 and so on. A change reaches the others at once.",
                  0, nullptr, "You (this PC)", &net::my_name, "Player N", net::NameChanged},

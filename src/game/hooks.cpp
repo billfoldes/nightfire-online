@@ -42,7 +42,7 @@ int Reticles(Mark*, int) { return 0; }
 bool TurnOwnView(uint32_t, uint32_t[12]) { return false; }
 void RestoreView(uint32_t, const uint32_t[12]) {}
 void ViewAngles(float, float) {}
-bool GunWaitsForShot() { return false; }
+void FirstShot(input::Pad&) {}
 int GuidedBy() { return 0; }
 }  // namespace nf
 
