@@ -3,6 +3,7 @@
 Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Status
+- NightFire Online v2.0.13 (2026-12-16): smoothing off, separate vehicle ammo by default. Online versions 45/46.
 - Online rendering (2026-12-14): Smooth online frames is experimental and off on upgrade. The opt-in path
   budgets for 60 Hz; check on the original three PCs before considering a default change.
 - Released: v1.0.2 (public, MIT); v1.0.3 withdrawn; v1.1.0 drafted (prebuilt package), to be published by Harry.
@@ -117,6 +118,10 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 - Data: `eurocom/filesys.d00`-`d10` and `eurocom/25_fps` (on foot), `driving/*.viv`, `.mus`, `.spe` (driving)
 
 ## Log
+
+### 2026-12-16 - v2.0.13
+- John confirmed normal play again with Smooth online frames off. Keep smoothing experimental.
+  Both Windows executables match the tested installation. Everyone in a session needs the new build.
 
 ### 2026-12-14 - Vehicle co-op ammunition belongs to each seat
 - F1 Vehicle co-op ammunition (`net_vehicle_ammo`, host's, next mission/restart): Separate by default;
